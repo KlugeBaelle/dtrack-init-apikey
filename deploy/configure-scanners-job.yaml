@@ -1,0 +1,63 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dtrack-configure-scanners
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: configure
+          image: alpine/k8s:1.31.2
+          command: ["bash", "-ec"]
+          args:
+            - |
+              until curl -sf "$DTRACK_URL/api/version" >/dev/null; do
+                sleep 5
+              done
+
+              jwt=$(curl -sf -X POST "$DTRACK_URL/api/v1/user/login" \
+                --data-urlencode "username=$DTRACK_ADMIN_USERNAME" \
+                --data-urlencode "password=$DTRACK_ADMIN_PASSWORD")
+
+              payload=$(jq -n \
+                --arg trivyUrl "$TRIVY_BASE_URL" \
+                --arg trivyToken "$TRIVY_TOKEN" \
+                '[
+                  {groupName: "scanner", propertyName: "trivy.enabled",     propertyValue: "true"},
+                  {groupName: "scanner", propertyName: "trivy.base.url",    propertyValue: $trivyUrl},
+                  {groupName: "scanner", propertyName: "trivy.api.token",   propertyValue: $trivyToken},
+                  {groupName: "scanner", propertyName: "internal.enabled",  propertyValue: "false"},
+                  {groupName: "scanner", propertyName: "ossindex.enabled",  propertyValue: "false"},
+                  {groupName: "scanner", propertyName: "snyk.enabled",      propertyValue: "false"}
+                ]')
+
+              curl -sf -X POST "$DTRACK_URL/api/v1/configProperty/aggregate" \
+                -H "Authorization: Bearer $jwt" \
+                -H "Content-Type: application/json" \
+                -d "$payload"
+          env:
+            - name: DTRACK_URL
+              value: http://dependency-track-api:8080
+            - name: TRIVY_BASE_URL
+              value: http://trivy:8080
+            - name: DTRACK_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: dtrack-admin-credentials
+                  key: username
+            - name: DTRACK_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dtrack-admin-credentials
+                  key: password
+            - name: TRIVY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: trivy
+                  key: token
