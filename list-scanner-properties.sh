@@ -19,10 +19,33 @@ set -Eeuo pipefail
 username="${DTRACK_USERNAME:-admin}"
 filter="${FILTER:-scanner|analyzer}"
 
-jwt=$(curl -sf -X POST "$DTRACK_URL/api/v1/user/login" \
+login_status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$DTRACK_URL/api/v1/user/login" \
+  --data-urlencode "username=$username" \
+  --data-urlencode "password=$DTRACK_PASSWORD")
+echo "login status: $login_status" >&2
+
+jwt=$(curl -sS -X POST "$DTRACK_URL/api/v1/user/login" \
   --data-urlencode "username=$username" \
   --data-urlencode "password=$DTRACK_PASSWORD")
 
-curl -sf -H "Authorization: Bearer $jwt" "$DTRACK_URL/api/v1/configProperty" \
-  | jq -r --arg filter "$filter" \
-      '.[] | select(.groupName | test($filter; "i")) | "\(.groupName) \(.propertyName) \(.propertyType)"'
+response_file=$(mktemp)
+trap 'rm -f "$response_file"' EXIT
+
+list_status=$(curl -sS -o "$response_file" -w '%{http_code}' \
+  -H "Authorization: Bearer $jwt" "$DTRACK_URL/api/v1/configProperty")
+echo "configProperty status: $list_status" >&2
+
+if [ "$list_status" != "200" ]; then
+  cat "$response_file" >&2
+  exit 1
+fi
+
+total=$(jq 'length' "$response_file")
+echo "properties returned: $total" >&2
+
+jq -r --arg filter "$filter" \
+  '.[] | select(.groupName | test($filter; "i")) | "\(.groupName) \(.propertyName) \(.propertyType)"' \
+  "$response_file"
+
+echo "group names present:" >&2
+jq -r '.[].groupName' "$response_file" | sort -u >&2
