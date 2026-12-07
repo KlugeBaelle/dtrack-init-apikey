@@ -25,6 +25,37 @@ spec:
                 --data-urlencode "username=$DTRACK_ADMIN_USERNAME" \
                 --data-urlencode "password=$DTRACK_ADMIN_PASSWORD")
 
+              upsert_secret() {
+                local secret_name="$1"
+                local secret_value="$2"
+                local create_status
+
+                echo "storing secret: $secret_name"
+                create_status=$(jq -n --arg name "$secret_name" --arg value "$secret_value" \
+                  '{name: $name, value: $value}' \
+                  | curl -sS -o /dev/null -w '%{http_code}' -X POST "$DTRACK_URL/api/v2/secrets" \
+                      -H "Authorization: Bearer $jwt" \
+                      -H "Content-Type: application/json" \
+                      --data-binary @-)
+
+                case "$create_status" in
+                  201)
+                    ;;
+                  409)
+                    echo "secret exists, updating its value"
+                    jq -n --arg value "$secret_value" '{value: $value}' \
+                      | curl -sS --fail-with-body -X PATCH "$DTRACK_URL/api/v2/secrets/$secret_name" \
+                          -H "Authorization: Bearer $jwt" \
+                          -H "Content-Type: application/json" \
+                          --data-binary @-
+                    ;;
+                  *)
+                    echo "creating secret failed with status $create_status" >&2
+                    return 1
+                    ;;
+                esac
+              }
+
               set_extension_config() {
                 local extension_name="$1"
                 local config_json="$2"
@@ -38,10 +69,12 @@ spec:
                 echo
               }
 
+              upsert_secret "$TRIVY_SECRET_NAME" "$TRIVY_TOKEN"
+
               trivy_config=$(jq -n \
                 --arg apiUrl "$TRIVY_BASE_URL" \
-                --arg apiToken "$TRIVY_TOKEN" \
-                '{enabled: true, apiUrl: $apiUrl, apiToken: $apiToken, scanLibrary: true, scanOs: true}')
+                --arg secretName "$TRIVY_SECRET_NAME" \
+                '{enabled: true, apiUrl: $apiUrl, apiToken: $secretName, scanLibrary: true, scanOs: true}')
 
               set_extension_config trivy "$trivy_config"
               set_extension_config internal '{"enabled": false}'
@@ -52,6 +85,8 @@ spec:
               value: http://dependency-track-api:8080
             - name: TRIVY_BASE_URL
               value: http://trivy:8080
+            - name: TRIVY_SECRET_NAME
+              value: TRIVY_API_TOKEN
             - name: DTRACK_ADMIN_USERNAME
               valueFrom:
                 secretKeyRef:
