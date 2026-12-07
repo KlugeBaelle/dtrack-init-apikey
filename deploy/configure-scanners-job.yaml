@@ -21,26 +21,32 @@ spec:
                 sleep 5
               done
 
-              jwt=$(curl -sf -X POST "$DTRACK_URL/api/v1/user/login" \
+              jwt=$(curl -sS --fail-with-body -X POST "$DTRACK_URL/api/v1/user/login" \
                 --data-urlencode "username=$DTRACK_ADMIN_USERNAME" \
                 --data-urlencode "password=$DTRACK_ADMIN_PASSWORD")
 
-              payload=$(jq -n \
-                --arg trivyUrl "$TRIVY_BASE_URL" \
-                --arg trivyToken "$TRIVY_TOKEN" \
-                '[
-                  {groupName: "scanner", propertyName: "trivy.enabled",     propertyValue: "true"},
-                  {groupName: "scanner", propertyName: "trivy.base.url",    propertyValue: $trivyUrl},
-                  {groupName: "scanner", propertyName: "trivy.api.token",   propertyValue: $trivyToken},
-                  {groupName: "scanner", propertyName: "internal.enabled",  propertyValue: "false"},
-                  {groupName: "scanner", propertyName: "ossindex.enabled",  propertyValue: "false"},
-                  {groupName: "scanner", propertyName: "snyk.enabled",      propertyValue: "false"}
-                ]')
+              set_extension_config() {
+                local extension_name="$1"
+                local config_json="$2"
+                echo "configuring vuln-analyzer extension: $extension_name"
+                jq -n --argjson config "$config_json" '{config: $config}' \
+                  | curl -sS --fail-with-body -X PUT \
+                      "$DTRACK_URL/api/v2/extension-points/vuln-analyzer/extensions/$extension_name/config" \
+                      -H "Authorization: Bearer $jwt" \
+                      -H "Content-Type: application/json" \
+                      --data-binary @-
+                echo
+              }
 
-              curl -sf -X POST "$DTRACK_URL/api/v1/configProperty/aggregate" \
-                -H "Authorization: Bearer $jwt" \
-                -H "Content-Type: application/json" \
-                -d "$payload"
+              trivy_config=$(jq -n \
+                --arg apiUrl "$TRIVY_BASE_URL" \
+                --arg apiToken "$TRIVY_TOKEN" \
+                '{enabled: true, apiUrl: $apiUrl, apiToken: $apiToken, scanLibrary: true, scanOs: true}')
+
+              set_extension_config trivy "$trivy_config"
+              set_extension_config internal '{"enabled": false}'
+              set_extension_config oss-index '{"enabled": false}'
+              set_extension_config snyk '{"enabled": false}'
           env:
             - name: DTRACK_URL
               value: http://dependency-track-api:8080
